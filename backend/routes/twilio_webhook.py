@@ -25,7 +25,7 @@ async def generate_twiml(request: Request, consultation_id: str):
     twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
     <Connect>
-        <Stream url="{wss_url}" track="both_tracks" />
+        <Stream url="{wss_url}" track="inbound_track" />
     </Connect>
 </Response>"""
     return Response(content=twiml, media_type="application/xml")
