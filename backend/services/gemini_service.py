@@ -22,7 +22,8 @@ class GeminiService:
         self.end_requested = False
         self.force_escalation = False
         self.on_transcript_update = on_transcript_update
-        self.empty_turns = 0
+        self.turn_count = 0
+        self.is_speaking = False  # Lock to ignore STT while TTS is playing
         
         # Audio handling sub-services (Google Cloud native)
         self.stt = STTService(callback=self._on_patient_speaking)
@@ -32,6 +33,8 @@ class GeminiService:
 
     async def initialize(self):
         """Fetch RAG context from Pinecone, initialize Vertex AI, start Google STT listening loops."""
+        print(f"[INIT] Starting agent initialization for consultation {self.consultation_id}")
+        
         db = SessionLocal()
         consultation = None
         try:
@@ -44,44 +47,61 @@ class GeminiService:
             if consultation and consultation.patient:
                 self.patient_name = consultation.patient.name
                 self.consultation_summary = consultation.summary_text or self.consultation_summary
+                print(f"[INIT] Found patient: {self.patient_name}")
         except Exception as e:
-            print(f"Error fetching DB patient: {e}")
+            print(f"[INIT] Error fetching DB patient: {e}")
         finally:
             db.close()
 
+        # RAG context lookup (run in thread with timeout to avoid blocking)
         rag_context = ""
+        def _fetch_rag():
+            try:
+                pinecone_db = PineconeService()
+                embedder = EmbeddingService()
+                query_vector = embedder.generate_embedding(self.consultation_summary)
+                top_matches = pinecone_db.query_similar_chunks(
+                    query_vector=query_vector,
+                    consultation_id=str(consultation.id) if consultation else None,
+                    top_k=3,
+                )
+                return " ".join([m.get("summary_text", "") for m in top_matches if m.get("summary_text")]).strip()
+            except Exception as e:
+                print(f"[INIT] RAG context lookup failed: {e}")
+                return ""
+        
         try:
-            pinecone_db = PineconeService()
-            embedder = EmbeddingService()
-            query_vector = embedder.generate_embedding(self.consultation_summary)
-            top_matches = pinecone_db.query_similar_chunks(
-                query_vector=query_vector,
-                consultation_id=str(consultation.id) if consultation else None,
-                top_k=3,
-            )
-            rag_context = " ".join([m.get("summary_text", "") for m in top_matches if m.get("summary_text")]).strip()
+            rag_context = await asyncio.wait_for(asyncio.to_thread(_fetch_rag), timeout=15)
+            print(f"[INIT] RAG context loaded ({len(rag_context)} chars)")
+        except asyncio.TimeoutError:
+            print("[INIT] RAG lookup timed out after 15s, continuing without RAG context")
         except Exception as e:
-            print(f"RAG context lookup failed: {e}")
+            print(f"[INIT] RAG lookup error: {e}")
 
         # Vertex AI SDK (gemini-2.5-flash)
+        print("[INIT] Initializing Vertex AI model...")
         vertexai.init(project=settings.GOOGLE_PROJECT_ID, location=settings.GCP_LOCATION)
         model = GenerativeModel(
             model_name=settings.VERTEX_AI_MODEL,
             system_instruction=get_system_prompt(self.patient_name, self.consultation_summary, rag_context=rag_context)
         )
         self.chat = model.start_chat()
+        print("[INIT] Vertex AI chat session ready")
         
         # Start Google Speech-to-Text streaming
         await self.stt.initialize()
+        print("[INIT] Agent fully initialized and ready for conversation")
 
     async def start_conversation(self):
         """Initiate the call with a synthesized greeting from Google TTS."""
-        greeting = f"Hi {self.patient_name}, this is Emily calling from the clinic to see how you're feeling since your last visit. Is now a good time to talk?"
+        greeting = f"Hi {self.patient_name}, this is Emily calling from Dr. Hargrove's office. I'm just checking in on you after your recent visit. Is now a good time to talk?"
         print("Gemini Agent Speaking:", greeting)
         await self._append_transcript_line(f"AI: {greeting}")
         
+        self.is_speaking = True
         async for chunk in self.tts.synthesize(greeting):
             await self.audio_out_queue.put(chunk)
+        self.is_speaking = False
 
     async def process_incoming_audio(self, mulaw_b64: str):
         """Receive Twilio audio via WebSocket and funnel it to Google STT"""
@@ -91,84 +111,62 @@ class GeminiService:
         """Callback from Google STT when the patient finishes a sentence."""
         if self.end_requested:
             return
-
-        if not (text or "").strip():
-            self.empty_turns += 1
-            if self.empty_turns <= 2:
-                reprompt = "I could not hear you clearly. Could you please repeat that?"
-                await self._append_transcript_line(f"AI: {reprompt}")
-                async for chunk in self.tts.synthesize(reprompt):
-                    await self.audio_out_queue.put(chunk)
-                return
-
-            ai_text = "I am still unable to hear you. We will follow up again soon. Goodbye."
-            self.force_escalation = True
-            self.end_requested = True
-            await self._append_transcript_line(f"AI: {ai_text}")
-            async for chunk in self.tts.synthesize(ai_text):
-                await self.audio_out_queue.put(chunk)
+        
+        # Ignore STT results while Emily is still speaking (prevents echo)
+        if self.is_speaking:
+            print(f"[AGENT] Ignoring STT during TTS playback: \"{text}\"")
             return
 
-        self.empty_turns = 0
-        print("Patient Said:", text)
+        self.turn_count += 1
+        print(f"[AGENT] Patient Said (turn {self.turn_count}): {text}")
         await self._append_transcript_line(f"Patient: {text}")
 
-        lower = text.lower()
-        ok_patterns = [
-            r"\bi('m| am)?\s*(ok|okay|fine|good|better)\b",
-            r"\bno (new )?(symptoms|issues|problems)\b",
-            r"\bfeeling (better|good|fine)\b",
-        ]
-        problem_patterns = [
-            r"\b(pain|worse|problem|issue|symptom|nausea|dizzy|bleeding|fever|doctor)\b",
-            r"\bnot (better|good|fine|okay)\b",
-        ]
-
-        if any(re.search(p, lower) for p in ok_patterns):
-            ai_text = "Glad to hear you're feeling okay. Thank you for your time. Goodbye."
-            print("Gemini Agent Replying:", ai_text)
-            await self._append_transcript_line(f"AI: {ai_text}")
-            self.end_requested = True
-            async for chunk in self.tts.synthesize(ai_text):
-                await self.audio_out_queue.put(chunk)
-            return
-
-        if any(re.search(p, lower) for p in problem_patterns):
-            ai_text = "Thank you for sharing that. I will alert your doctor right away. Goodbye."
-            print("Gemini Agent Replying:", ai_text)
-            await self._append_transcript_line(f"AI: {ai_text}")
-            self.force_escalation = True
-            self.end_requested = True
-            async for chunk in self.tts.synthesize(ai_text):
-                await self.audio_out_queue.put(chunk)
-            return
-
+        # Send every patient utterance to Gemini for a natural, contextual response.
         try:
+            self.is_speaking = True
             response = await asyncio.wait_for(asyncio.to_thread(self.chat.send_message, text), timeout=20)
-            ai_text = response.text
-            print("Gemini Agent Replying:", ai_text)
+            ai_text = response.text.strip()
+            print(f"[AGENT] Emily Replying: {ai_text}")
             await self._append_transcript_line(f"AI: {ai_text}")
-            if "goodbye" in ai_text.lower():
-                self.end_requested = True
             
-            # Send the LLM output back to TTS
+            # Check if the LLM itself decided to end the conversation
+            if "goodbye" in ai_text.lower() or "good bye" in ai_text.lower():
+                self.end_requested = True
+                
+                # Detect if the AI flagged concern in its final message
+                concern_words = ["alert", "doctor", "notify", "escalat", "concern", "worr", "serious", "emergency"]
+                if any(w in ai_text.lower() for w in concern_words):
+                    self.force_escalation = True
+            
+            # Send the LLM output to TTS and wait for it to finish
             async for chunk in self.tts.synthesize(ai_text):
                 await self.audio_out_queue.put(chunk)
+            self.is_speaking = False
+            
+            # If this was the goodbye message, signal the audio queue to finish
+            if self.end_requested:
+                # Give Twilio a moment to play the last audio chunks
+                await asyncio.sleep(1)
+                
         except asyncio.TimeoutError:
-            ai_text = "I am having trouble processing right now. I will notify your doctor to follow up. Goodbye."
+            ai_text = "I apologize, I'm having a little trouble on my end right now. I'll make sure your care team follows up with you directly. Thank you for your time and take care. Goodbye."
             self.force_escalation = True
             self.end_requested = True
             await self._append_transcript_line(f"AI: {ai_text}")
             async for chunk in self.tts.synthesize(ai_text):
                 await self.audio_out_queue.put(chunk)
+            self.is_speaking = False
+            await asyncio.sleep(1)
         except Exception as e:
             print(f"Vertex AI (Gemini) Error: {e}")
-            ai_text = "I am having technical trouble. Your doctor will follow up soon. Goodbye."
+            ai_text = "I'm sorry, I'm experiencing some technical difficulties. Your care team will follow up with you soon. Thank you for your patience. Goodbye."
             self.force_escalation = True
             self.end_requested = True
             await self._append_transcript_line(f"AI: {ai_text}")
             async for chunk in self.tts.synthesize(ai_text):
                 await self.audio_out_queue.put(chunk)
+            self.is_speaking = False
+            await asyncio.sleep(1)
 
     async def get_audio_chunks(self):
         """Generator to drain audio out queue to Twilio WebSockets."""

@@ -208,3 +208,7 @@ __marimo__/
 
 # 
 backend/service-account.json
+project-1-477820-1038af3c0bd5.json
+*.db
+backend.pid
+ngrok

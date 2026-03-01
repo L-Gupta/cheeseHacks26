@@ -152,6 +152,9 @@ async def websocket_endpoint(websocket: WebSocket, consultation_id: str):
                 # Feed the raw payload to the Agent's STT processor
                 await agent.process_incoming_audio(payload)
                 if agent.should_end_conversation():
+                    # Give Twilio time to play the full goodbye audio
+                    print("[CALL] Conversation ending — waiting 4s for goodbye audio to play...")
+                    await asyncio.sleep(4)
                     call_status = "completed"
                     break
 
@@ -165,7 +168,12 @@ async def websocket_endpoint(websocket: WebSocket, consultation_id: str):
         call_status = "failed"
     finally:
         session_state_store.end(conversation_id)
-        sender_task.cancel()
+        # Wait for remaining TTS chunks to flush before cancelling
+        await agent.close()
+        try:
+            await asyncio.wait_for(sender_task, timeout=3)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            sender_task.cancel()
         try:
             await websocket.close()
         except Exception:

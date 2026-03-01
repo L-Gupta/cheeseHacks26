@@ -35,7 +35,15 @@ class STTService:
             await self.audio_queue.put(decoded_bytes)
 
     async def _generator(self):
-        """Yields audio chunks for Google's streaming GRPC client."""
+        """
+        Yields StreamingRecognizeRequests for Google's streaming gRPC client.
+        The FIRST request must contain the streaming_config.
+        Subsequent requests carry audio_content only.
+        """
+        # First request: send the streaming recognition config
+        yield speech.StreamingRecognizeRequest(streaming_config=self.streaming_config)
+
+        # Subsequent requests: send audio chunks
         while self.is_running:
             chunk = await self.audio_queue.get()
             if chunk is None:
@@ -47,7 +55,6 @@ class STTService:
             requests = self._generator()
             
             responses = await self.client.streaming_recognize(
-                config=self.streaming_config,
                 requests=requests
             )
             
@@ -58,10 +65,13 @@ class STTService:
                 if not result.alternatives:
                     continue
                 
-                transcript = result.alternatives[0].transcript
-                if result.is_final:
-                    # Pass transcribed sentence back to Agent loop
-                    await self.callback(transcript.strip())
+                transcript = result.alternatives[0].transcript.strip()
+                
+                # ONLY fire callback when there is actual spoken text.
+                # Silence on the line should never trigger the agent.
+                if result.is_final and transcript:
+                    print(f"[STT] Final transcript: \"{transcript}\"")
+                    await self.callback(transcript)
                     
         except OutOfRange:
             print("Google STT Stream timed out (5m limit). Restart required for longer calls.")
