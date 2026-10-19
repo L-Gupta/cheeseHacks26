@@ -33,7 +33,10 @@ class Settings(BaseSettings):
     PINECONE_ENV: str = ""
 
     # Hostname (for Twilio Webhooks)
-    HOST_DOMAIN: str = "" # e.g. "my-app-xyz.a.run.app"
+    HOST_DOMAIN: str = "" # e.g. "my-app.onrender.com" (defaults to RENDER_EXTERNAL_HOSTNAME on Render)
+
+    # CORS: comma-separated list of allowed frontend origins, e.g. "https://my-app.vercel.app"
+    CORS_ORIGINS: str = "*"
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,
@@ -55,6 +58,12 @@ class Settings(BaseSettings):
         return value
 
 settings = Settings()
+
+# Render injects the service's public hostname; use it unless HOST_DOMAIN is set explicitly.
+if not settings.HOST_DOMAIN:
+    settings.HOST_DOMAIN = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "")
+# Tolerate "https://host/" style values; the code builds the scheme itself.
+settings.HOST_DOMAIN = settings.HOST_DOMAIN.strip().removeprefix("https://").removeprefix("http://").rstrip("/")
 
 if settings.GOOGLE_APPLICATION_CREDENTIALS:
     credentials_path = Path(settings.GOOGLE_APPLICATION_CREDENTIALS)

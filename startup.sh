@@ -3,7 +3,7 @@
 echo "Starting Backend (FastAPI)..."
 source venv/bin/activate
 # Run backend on port 8000 in the background
-uvicorn backend.main:app --port 8000 --reload &
+(cd backend && uvicorn main:app --port 8000 --reload) &
 BACKEND_PID=$!
 
 echo "Starting Frontend (Next.js)..."

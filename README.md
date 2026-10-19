@@ -506,3 +506,18 @@ MIT License
 ## Contributors
 
 Hackathon Team - AuraHealth
+
+---
+
+## Deployment (Render backend + Vercel frontend)
+
+### 1. Backend on Render
+1. Push the repo to GitHub, then in Render: **New → Blueprint** and pick the repo. [render.yaml](render.yaml) creates the FastAPI web service, a Postgres database, and a cron job that hits `/trigger-followups` every 15 minutes (replaces Google Cloud Scheduler).
+2. Fill in the secret env vars Render prompts for (see [.env.example](.env.example)): Twilio, Pinecone, `GOOGLE_PROJECT_ID`, and `CORS_ORIGINS` (your Vercel URL, e.g. `https://my-app.vercel.app`).
+3. Add a **Secret File** named `service-account.json` with your Google service-account key (it is mounted at `/etc/secrets/service-account.json`).
+4. Once live, set your Twilio webhooks / `HOST_DOMAIN` host to `<service>.onrender.com`. `HOST_DOMAIN` defaults to Render's hostname automatically.
+
+### 2. Frontend on Vercel
+1. **Add New Project** → import the repo → set **Root Directory** to `frontend`.
+2. Add the env var `NEXT_PUBLIC_API_URL=https://<service>.onrender.com` (see [frontend/.env.example](frontend/.env.example)), then deploy.
+3. Redeploy whenever `NEXT_PUBLIC_API_URL` changes (it is inlined at build time).

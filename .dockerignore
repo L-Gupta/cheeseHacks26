@@ -1,0 +1,25 @@
+.git
+.gitignore
+.env
+.env.*
+venv/
+**/__pycache__/
+*.pyc
+*.db
+backend.pid
+
+# frontend deploys separately (Vercel)
+frontend/
+
+# local-only files
+*.pdf
+*.tgz
+ngrok
+test.py
+test_workflow.py
+startup.sh
+startup.bat
+deployment/
+README.md
+LICENSE
+.DS_Store

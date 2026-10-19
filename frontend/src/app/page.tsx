@@ -15,6 +15,8 @@ import {
   Calendar
 } from "lucide-react";
 
+const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+
 export default function Home() {
   const [patients, setPatients] = useState<any[]>([]);
   const [consultations, setConsultations] = useState<any[]>([]);
@@ -40,13 +42,13 @@ export default function Home() {
 
   const fetchData = async () => {
     try {
-      const pRes = await fetch("http://localhost:8000/doctor/patients");
+      const pRes = await fetch(`${API_URL}/doctor/patients`);
       if (pRes.ok) setPatients(await pRes.json());
 
-      const cRes = await fetch("http://localhost:8000/doctor/consultations");
+      const cRes = await fetch(`${API_URL}/doctor/consultations`);
       if (cRes.ok) setConsultations(await cRes.json());
 
-      const lRes = await fetch("http://localhost:8000/doctor/call-logs");
+      const lRes = await fetch(`${API_URL}/doctor/call-logs`);
       if (lRes.ok) setCallLogs(await lRes.json());
     } catch (e) {
       console.error("Failed to fetch data", e);
@@ -79,7 +81,7 @@ export default function Home() {
     formData.append("file", file);
 
     try {
-      const res = await fetch("http://localhost:8000/upload/consultation", {
+      const res = await fetch(`${API_URL}/upload/consultation`, {
         method: "POST",
         body: formData,
       });
@@ -104,7 +106,7 @@ export default function Home() {
 
   const markResolved = async (consultationId: string) => {
     try {
-      const res = await fetch(`http://localhost:8000/doctor/consultations/${consultationId}/status`, {
+      const res = await fetch(`${API_URL}/doctor/consultations/${consultationId}/status`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "completed" })

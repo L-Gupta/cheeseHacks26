@@ -1,0 +1,68 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# New -> Blueprint -> select this repo. Render creates the API, the Postgres DB and the scheduler cron.
+services:
+  # --- FastAPI backend (REST + Twilio webhooks + WebSocket media stream) ---
+  - type: web
+    name: aurahealth-backend
+    runtime: python
+    plan: starter            # free tier sleeps after 15 min idle, which drops live Twilio calls and the scheduler
+    region: oregon
+    buildCommand: pip install -r requirements.txt
+    # The code imports as `config.*`, `routes.*` ... so it must start from inside backend/
+    # Keep a single worker: live call state (services/session_state.py) is held in memory.
+    startCommand: cd backend && uvicorn main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: DATABASE_URL
+        fromDatabase:
+          name: aurahealth-db
+          property: connectionString
+      # HOST_DOMAIN is optional: it defaults to Render's RENDER_EXTERNAL_HOSTNAME.
+      # Use a Secret File named service-account.json (Render dashboard -> Environment -> Secret Files).
+      - key: GOOGLE_APPLICATION_CREDENTIALS
+        value: /etc/secrets/service-account.json
+      - key: VERTEX_AI_MODEL
+        value: gemini-2.5-flash
+      - key: GCP_LOCATION
+        value: us-central1
+      - key: CORS_ORIGINS
+        sync: false          # e.g. https://your-app.vercel.app (comma-separated for several)
+      - key: GOOGLE_PROJECT_ID
+        sync: false
+      - key: PINECONE_API_KEY
+        sync: false
+      - key: PINECONE_ENV
+        sync: false
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_PHONE_NUMBER
+        sync: false
+      - key: DOCTOR_ALERT_PHONE_NUMBER
+        sync: false
+
+  # --- Replaces Google Cloud Scheduler: polls for due follow-ups every 15 minutes ---
+  - type: cron
+    name: aurahealth-followup-scheduler
+    runtime: python
+    plan: starter
+    region: oregon          # must match the web service to use the private network
+    schedule: "*/15 * * * *"
+    buildCommand: "true"
+    startCommand: curl -fsS --max-time 60 "http://$BACKEND_HOSTPORT/trigger-followups"
+    envVars:
+      - key: BACKEND_HOSTPORT
+        fromService:
+          type: web
+          name: aurahealth-backend
+          property: hostport
+
+databases:
+  - name: aurahealth-db
+    plan: free              # free Postgres expires after 30 days; bump to basic-256mb for anything lasting
+    region: oregon
+    databaseName: followups
+    user: aurahealth

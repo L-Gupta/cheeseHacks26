@@ -13,13 +13,15 @@ Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
     title=settings.APP_NAME,
-    description="Backend for AI Patient Follow-up Agent hosted on Google Cloud Run"
+    description="Backend for AI Patient Follow-up Agent hosted on Render"
 )
+
+cors_origins = [o.strip().rstrip("/") for o in settings.CORS_ORIGINS.split(",") if o.strip()] or ["*"]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=cors_origins,
+    allow_credentials=cors_origins != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -47,7 +49,7 @@ def favicon():
 
 if __name__ == "__main__":
     import uvicorn
-    # Cloud Run expects the app to bind to 0.0.0.0:8080 usually via PORT env var
+    # Hosting platforms (Render, etc.) provide the port via the PORT env var
     import os
     port = int(os.environ.get("PORT", 8000))
-    uvicorn.run("backend.main:app", host="0.0.0.0", port=port, reload=settings.DEBUG)
+    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=settings.DEBUG)
