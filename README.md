@@ -26,7 +26,7 @@ Doctors upload consultation PDFs and define a follow-up schedule (relative days 
 1. Doctor uploads consultation PDF via the dashboard
 2. PDF is parsed, chunked, embedded, and stored in Pinecone for RAG retrieval
 3. Doctor selects a follow-up schedule (e.g., 7 days or a specific date/time)
-4. Cloud Scheduler periodically triggers the backend to check for due follow-ups
+4. A scheduler (Render cron job) periodically triggers the backend to check for due follow-ups
 5. AI initiates an outbound call to the patient via Twilio
 6. Real-time bidirectional audio streams over WebSocket (Twilio <-> Backend)
 7. Google STT transcribes patient speech; Gemini generates contextual responses; Google TTS synthesizes replies
@@ -46,8 +46,8 @@ Doctor Dashboard (Next.js)
  +------+-----------------------+
  |      |                       |
  v      v                       v
-Database Cloud Scheduler        AI Agent (Gemini 2.5 Flash)
-(PostgreSQL) (/trigger-followups) + RAG (Pinecone)
+Database Scheduler (cron)        AI Agent (Gemini 2.5 Flash)
+(Supabase) (/trigger-followups)  + RAG (Pinecone)
         |                       |
         v                       v
      Twilio <-> Google STT / Google TTS
@@ -86,7 +86,7 @@ Database Cloud Scheduler        AI Agent (Gemini 2.5 Flash)
 
 ### Database
 
-* **PostgreSQL** (Cloud SQL on Google Cloud)
+* **PostgreSQL on Supabase** (via the Supavisor session pooler)
 * **SQLite** fallback for local development
 
 ### Frontend (Doctor Dashboard)
@@ -100,10 +100,10 @@ Database Cloud Scheduler        AI Agent (Gemini 2.5 Flash)
 
 ### Hosting
 
-* Backend: **Google Cloud Run** (single instance for WebSocket session stability)
-* Cloud services: **Vertex AI, Cloud Speech, Cloud TTS, Cloud Storage**
-* Database: **Cloud SQL** (PostgreSQL)
-* Frontend: **Next.js** (local or deployed)
+* Backend: **Render** web service (single instance for WebSocket session stability) + Render cron job for the follow-up scheduler
+* Database: **Supabase** (PostgreSQL)
+* Frontend: **Next.js on Vercel**
+* Google Cloud services (still used): **Vertex AI, Cloud Speech, Cloud TTS, Cloud Storage**
 * Local tunneling: **ngrok** for Twilio webhook access during development
 
 ---
@@ -114,7 +114,7 @@ Database Cloud Scheduler        AI Agent (Gemini 2.5 Flash)
 cheeseHacks26/
 |
 |-- backend/
-|   |-- main.py                    # FastAPI app, CORS, router includes, table creation
+|   |-- main.py                    # FastAPI app, CORS, router includes, DB init on startup
 |   |-- config/
 |   |   |-- settings.py            # Environment variables & configuration
 |   |   `-- database.py            # SQLAlchemy engine & session setup
@@ -125,7 +125,7 @@ cheeseHacks26/
 |   |   `-- call_log.py            # CallLog ORM model
 |   |
 |   |-- routes/
-|   |   |-- followups.py           # Cloud Scheduler trigger & doctor dashboard endpoints
+|   |   |-- followups.py           # Follow-up trigger & doctor dashboard endpoints
 |   |   |-- patient_routes.py      # Patient CRUD endpoints
 |   |   |-- twilio_webhook.py      # TwiML generation & WebSocket media stream handler
 |   |   `-- upload.py              # PDF upload, parsing, embedding & scheduling
@@ -141,7 +141,7 @@ cheeseHacks26/
 |   |   |-- pinecone_service.py    # Pinecone vector DB operations
 |   |   |-- gcs_service.py         # Google Cloud Storage upload
 |   |   |-- pdf_parser.py          # PDF text extraction via pdfplumber
-|   |   `-- scheduler.py           # Cloud Scheduler trigger router
+|   |   `-- scheduler.py           # Scheduler trigger router
 |   |
 |   |-- agents/
 |   |   |-- prompts.py             # System prompt & triage analysis prompt templates
@@ -156,12 +156,15 @@ cheeseHacks26/
 |   |   |-- page.tsx               # Doctor dashboard (Dashboard, Upload, Call Logs tabs)
 |   |   |-- layout.tsx             # Root layout
 |   |   `-- globals.css            # Global styles
+|   |-- .env.example               # NEXT_PUBLIC_API_URL template
 |   |-- package.json
 |   `-- next.config.ts
 |
 |-- requirements.txt               # Python dependencies
-|-- startup.sh                     # Script to start backend & frontend together
-|-- Dockerfile                     # Docker build for Cloud Run deployment
+|-- startup.sh / startup.bat       # Start backend & frontend together (macOS/Linux / Windows)
+|-- render.yaml                    # Render Blueprint: backend web service + follow-up cron job
+|-- .env.example                   # Backend environment variable template
+|-- Dockerfile                     # Docker build for the backend
 |-- test.py                        # Database connection test
 `-- test_workflow.py               # End-to-end workflow test
 ```
@@ -289,7 +292,7 @@ Accepts form data: `patient_name`, `phone_number`, `followup_days` (relative) or
 | Method | Path                       | Purpose                           |
 |--------|----------------------------|-----------------------------------|
 | GET    | `/trigger-followups`       | Check & initiate due follow-ups   |
-| POST   | `/cron/trigger-followups`  | Alias for Cloud Scheduler         |
+| POST   | `/cron/trigger-followups`  | Alias for the scheduler             |
 
 ### Health Check
 
@@ -301,7 +304,7 @@ Accepts form data: `patient_name`, `phone_number`, `followup_days` (relative) or
 
 ## Call Flow (Detailed)
 
-1. Cloud Scheduler hits `/trigger-followups`
+1. The scheduler (Render cron) hits `/trigger-followups`
 2. Backend queries consultations where `status = 'pending'` and `follow_up_date <= NOW()`
 3. For each due consultation, status is set to `calling` and Twilio outbound call is initiated
 4. Twilio requests TwiML from `/twilio/twiml?consultation_id=...`
@@ -359,7 +362,7 @@ Active call sessions are tracked via an in-memory `SessionStateStore`:
 * Deduplicates Twilio media events by event ID
 * Auto-cleans on call completion
 
-**Note:** A single Cloud Run instance (`min=1, max=1`) is recommended to avoid cross-instance session loss during live calls.
+**Note:** Run the backend as a single instance (one Render service, no horizontal scaling) to avoid cross-instance session loss during live calls.
 
 ---
 
@@ -367,7 +370,7 @@ Active call sessions are tracked via an in-memory `SessionStateStore`:
 
 * AI never provides medical diagnosis
 * Always advises contacting a doctor or calling 911 for emergencies
-* Secure storage of patient data in PostgreSQL and GCS
+* Secure storage of patient data in Supabase Postgres (RLS enabled) and GCS
 * HTTPS required for all external communication
 * Minimal PHI storage for demo purposes
 
@@ -404,7 +407,7 @@ cd frontend && npm install && cd ..
 Create a `.env` file in the project root:
 
 ```
-DATABASE_URL=postgresql+psycopg://user:pass@host:5432/dbname
+DATABASE_URL=postgresql://postgres.<project-ref>:<url-encoded-password>@aws-0-<region>.pooler.supabase.com:5432/postgres   # or sqlite:///./test.db for local
 TWILIO_ACCOUNT_SID=
 TWILIO_AUTH_TOKEN=
 TWILIO_PHONE_NUMBER=
@@ -416,7 +419,10 @@ GOOGLE_APPLICATION_CREDENTIALS=path/to/service-account.json
 VERTEX_AI_MODEL=gemini-2.5-flash
 PINECONE_API_KEY=
 PINECONE_ENV=us-east-1
+CORS_ORIGINS=*   # comma-separated frontend origins in production, e.g. https://my-app.vercel.app
 ```
+
+See [.env.example](.env.example) for the full list. The frontend reads `NEXT_PUBLIC_API_URL` (see [frontend/.env.example](frontend/.env.example)); it is only needed when the backend is not on `localhost:8000`.
 
 ### 5. Set Up ngrok (for Twilio webhooks)
 
@@ -430,14 +436,15 @@ ngrok http 8000 --domain=your-ngrok-domain.ngrok-free.dev
 
 ```bash
 chmod +x startup.sh
-./startup.sh
+./startup.sh      # macOS/Linux
+startup.bat       # Windows
 ```
 
 **Option B: Start separately**
 
 ```bash
-# Terminal 1: Backend
-uvicorn backend.main:app --reload
+# Terminal 1: Backend (must run from inside backend/: the code imports as `config.*`, `routes.*`, ...)
+cd backend && uvicorn main:app --reload
 
 # Terminal 2: Frontend
 cd frontend && npm run dev
@@ -448,17 +455,16 @@ cd frontend && npm run dev
 
 ---
 
-## Docker / Cloud Run Deployment
+## Docker
 
 ```bash
 docker build -t patient-followup .
-docker run -p 8080:8080 patient-followup
+docker run -p 8000:8000 --env-file .env patient-followup
 ```
 
-For Cloud Run, deploy with a single instance for WebSocket session stability:
+The container listens on `$PORT` (default 8000), which Render injects automatically.
 
-* min instances = 1
-* max instances = 1
+Run a single instance in production: live call state is held in memory.
 
 ---
 
@@ -509,15 +515,21 @@ Hackathon Team - AuraHealth
 
 ---
 
-## Deployment (Render backend + Vercel frontend)
+## Deployment (Supabase DB + Render backend + Vercel frontend)
 
-### 1. Backend on Render
-1. Push the repo to GitHub, then in Render: **New → Blueprint** and pick the repo. [render.yaml](render.yaml) creates the FastAPI web service, a Postgres database, and a cron job that hits `/trigger-followups` every 15 minutes (replaces Google Cloud Scheduler).
-2. Fill in the secret env vars Render prompts for (see [.env.example](.env.example)): Twilio, Pinecone, `GOOGLE_PROJECT_ID`, and `CORS_ORIGINS` (your Vercel URL, e.g. `https://my-app.vercel.app`).
+### 1. Database on Supabase
+1. Create a Supabase project (pick a region close to your Render region).
+2. **Connect → Session pooler** → copy the connection string (port 5432) and put your database password in it, URL-encoded. Use the pooler URL, not the direct `db.<ref>.supabase.co` host: Render is IPv4-only and the direct host is IPv6-only.
+3. No manual schema setup: the backend creates the tables in a FastAPI startup hook (not at import time) and enables Row Level Security on them, so the Supabase public REST API cannot read patient data. The backend connects as `postgres`, which bypasses RLS. If the database is unreachable at boot, the error is logged (`DB init failed: ...`) and the server still starts, so check the Render logs if requests fail with DB errors. Connections use `pool_pre_ping` so stale pooled connections are replaced automatically.
+4. If you use the transaction pooler (port 6543) instead, that is also handled automatically (prepared statements are disabled).
+
+### 2. Backend on Render
+1. Push the repo to GitHub, then in Render: **New → Blueprint** and pick the repo. [render.yaml](render.yaml) creates the FastAPI web service and a cron job that hits `/trigger-followups` every 15 minutes (replaces Google Cloud Scheduler).
+2. Fill in the secret env vars Render prompts for (see [.env.example](.env.example)): `DATABASE_URL` (the Supabase string), Twilio, Pinecone, `GOOGLE_PROJECT_ID`, and `CORS_ORIGINS` (your Vercel URL, e.g. `https://my-app.vercel.app`).
 3. Add a **Secret File** named `service-account.json` with your Google service-account key (it is mounted at `/etc/secrets/service-account.json`).
 4. Once live, set your Twilio webhooks / `HOST_DOMAIN` host to `<service>.onrender.com`. `HOST_DOMAIN` defaults to Render's hostname automatically.
 
-### 2. Frontend on Vercel
+### 3. Frontend on Vercel
 1. **Add New Project** → import the repo → set **Root Directory** to `frontend`.
 2. Add the env var `NEXT_PUBLIC_API_URL=https://<service>.onrender.com` (see [frontend/.env.example](frontend/.env.example)), then deploy.
 3. Redeploy whenever `NEXT_PUBLIC_API_URL` changes (it is inlined at build time).

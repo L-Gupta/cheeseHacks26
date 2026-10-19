@@ -4,17 +4,25 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from config.settings import settings
-from config.database import engine, Base
+from config.database import engine, Base, enable_row_level_security
 from routes import followups, twilio_webhook, patient_routes, upload
 from services import scheduler
-
-# Create database tables
-Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
     title=settings.APP_NAME,
     description="Backend for AI Patient Follow-up Agent hosted on Render"
 )
+
+
+@app.on_event("startup")
+def init_db():
+    # Run at startup (not import time) so a slow/unreachable DB doesn't crash the boot
+    # before uvicorn binds the port.
+    try:
+        Base.metadata.create_all(bind=engine)
+        enable_row_level_security()
+    except Exception as e:
+        print(f"DB init failed: {e}")
 
 cors_origins = [o.strip().rstrip("/") for o in settings.CORS_ORIGINS.split(",") if o.strip()] or ["*"]
 

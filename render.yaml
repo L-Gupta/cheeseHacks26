@@ -1,5 +1,6 @@
 # Render Blueprint: https://render.com/docs/blueprint-spec
-# New -> Blueprint -> select this repo. Render creates the API, the Postgres DB and the scheduler cron.
+# New -> Blueprint -> select this repo. Render creates the API and the scheduler cron.
+# The database lives in Supabase (Postgres); paste its connection string into DATABASE_URL.
 services:
   # --- FastAPI backend (REST + Twilio webhooks + WebSocket media stream) ---
   - type: web
@@ -15,10 +16,11 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.11
+      # Supabase connection string. Render is IPv4-only, so use the *Session pooler* URL
+      # (Supabase -> Connect -> Session pooler, port 5432), NOT the direct db.<ref>.supabase.co host.
+      # URL-encode special characters in the password (e.g. @ -> %40).
       - key: DATABASE_URL
-        fromDatabase:
-          name: aurahealth-db
-          property: connectionString
+        sync: false
       # HOST_DOMAIN is optional: it defaults to Render's RENDER_EXTERNAL_HOSTNAME.
       # Use a Secret File named service-account.json (Render dashboard -> Environment -> Secret Files).
       - key: GOOGLE_APPLICATION_CREDENTIALS
@@ -59,10 +61,3 @@ services:
           type: web
           name: aurahealth-backend
           property: hostport
-
-databases:
-  - name: aurahealth-db
-    plan: free              # free Postgres expires after 30 days; bump to basic-256mb for anything lasting
-    region: oregon
-    databaseName: followups
-    user: aurahealth
